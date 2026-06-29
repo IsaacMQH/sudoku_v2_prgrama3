@@ -111,3 +111,184 @@ class ABB:
 
         recorrer_recursivo(self.raiz)
         return partidas
+
+def configuracion_default() -> dict[str, object]:
+    return {
+        "nivel": "facil",
+        "reloj": {
+            "tipo": "cronometro",
+            "horas": 0,
+            "minutos": 0,
+            "segundos": 0,
+            "multinivel": {
+                "facil": {"horas": 0, "minutos": 10, "segundos": 0},
+                "intermedio": {"horas": 0, "minutos": 15, "segundos": 0},
+                "dificil": {"horas": 0, "minutos": 20, "segundos": 0},
+            },
+        },
+        "top x": 3,
+        "elementos": "numeros",
+        "elementos_personalizados": list(ELEMENTOS_PERSONALIZADOS_DEFAULT),
+    }
+
+
+def normalizar_configuracion(configuracion: object) -> dict[str, object]:
+    base = configuracion_default()
+    if not isinstance(configuracion, dict):
+        return base
+    base.update(configuracion)
+    if base.get("nivel") not in NIVELES_CONFIG:
+        base["nivel"] = "facil"
+    if base.get("elementos") not in ("numeros", "letras", "personalizados"):
+        base["elementos"] = "numeros"
+    personalizados = base.get("elementos_personalizados")
+    if not validar_lista_elementos(personalizados):
+        base["elementos_personalizados"] = list(ELEMENTOS_PERSONALIZADOS_DEFAULT)
+    reloj_default = configuracion_default()["reloj"]
+    reloj = base.get("reloj")
+    if not isinstance(reloj, dict):
+        reloj = deepcopy(reloj_default)
+    for clave, valor in reloj_default.items():
+        reloj.setdefault(clave, deepcopy(valor))
+    if reloj.get("tipo") not in ("cronometro", "timer", "sin reloj"):
+        reloj["tipo"] = "cronometro"
+    base["reloj"] = reloj
+    try:
+        top = int(base.get("top x", 3))
+    except (TypeError, ValueError):
+        top = 3
+    base["top x"] = min(10, max(0, top))
+    return base
+
+
+def validar_lista_elementos(elementos: object) -> bool:
+    if not isinstance(elementos, list) or len(elementos) != 9:
+        return False
+    limpios = [str(elemento).strip() for elemento in elementos]
+    if any(not elemento or len(elemento) > 3 for elemento in limpios):
+        return False
+    if any(elemento.isspace() for elemento in limpios):
+        return False
+    return len(set(limpios)) == 9
+
+
+def leer_json(ruta: Path, valor_default: object) -> object:
+    if not ruta.exists():
+        guardar_json(ruta, valor_default)
+        return deepcopy(valor_default)
+    try:
+        return json.loads(ruta.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        guardar_json(ruta, valor_default)
+        return deepcopy(valor_default)
+
+
+def guardar_json(ruta: Path, datos: object) -> None:
+    ruta.write_text(json.dumps(datos, indent=4, ensure_ascii=False), encoding="utf-8")
+
+
+def bosque_default() -> dict[str, ABB]:
+    return {nivel: ABB() for nivel in NIVELES}
+
+
+def cargar_bosque_top() -> dict[str, ABB]:
+    if not ARCHIVO_BITACORA.exists():
+        bosque = bosque_default()
+        guardar_bosque_top(bosque)
+        return bosque
+    try:
+        with ARCHIVO_BITACORA.open("rb") as archivo:
+            bosque = pickle.load(archivo)
+    except (OSError, pickle.PickleError, EOFError, AttributeError):
+        bosque = bosque_default()
+        guardar_bosque_top(bosque)
+        return bosque
+    if not isinstance(bosque, dict):
+        bosque = bosque_default()
+    for nivel in NIVELES:
+        if not isinstance(bosque.get(nivel), ABB):
+            bosque[nivel] = ABB()
+    return bosque
+
+
+def guardar_bosque_top(bosque: dict[str, ABB]) -> None:
+    with ARCHIVO_BITACORA.open("wb") as archivo:
+        pickle.dump(bosque, archivo)
+
+
+def segundos_a_texto(total: int) -> str:
+    total = max(0, int(total))
+    horas = total // 3600
+    minutos = (total % 3600) // 60
+    segundos = total % 60
+    return f"{horas:02d}:{minutos:02d}:{segundos:02d}"
+
+
+def fecha_iso_basica() -> str:
+    return datetime.now().strftime("%Y%m%dT%H%M%S")
+
+
+def fecha_legible(fecha: str) -> str:
+    try:
+        return datetime.strptime(fecha, "%Y%m%dT%H%M%S").strftime("%d-%m-%Y %H:%M:%S")
+    except ValueError:
+        return fecha
+
+
+def hash_codigo(codigo: str) -> str:
+    return hashlib.sha256(codigo.encode("utf-8")).hexdigest()
+
+
+def generar_codigo_ingreso() -> str:
+    return f"{random.randint(0, 999999):06d}"
+
+
+def escapar_pdf(texto: str) -> str:
+    return texto.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def crear_pdf_simple(ruta: Path, titulo: str, lineas: list[str]) -> None:
+    #Genera un PDF basico sin dependencias externas.
+    paginas = []
+    lineas_por_pagina = 42
+    for inicio in range(0, len(lineas), lineas_por_pagina):
+        paginas.append(lineas[inicio: inicio + lineas_por_pagina])
+    if not paginas:
+        paginas = [[]]
+
+    objetos: list[str] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{' '.join(f'{3 + i * 2} 0 R' for i in range(len(paginas)))}] /Count {len(paginas)} >>",
+    ]
+    for indice, pagina in enumerate(paginas):
+        pagina_obj = 3 + indice * 2
+        contenido_obj = pagina_obj + 1
+        comandos = ["BT", "/F1 18 Tf", "72 760 Td", f"({escapar_pdf(titulo)}) Tj"]
+        comandos += ["/F1 10 Tf", "0 -28 Td"]
+        for linea in pagina:
+            comandos.append(f"({escapar_pdf(linea)}) Tj")
+            comandos.append("0 -16 Td")
+        comandos.append("ET")
+        contenido = "\n".join(comandos)
+        objetos.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> "
+            f"/Contents {contenido_obj} 0 R >>"
+        )
+        objetos.append(f"<< /Length {len(contenido.encode('latin-1', errors='replace'))} >>\nstream\n{contenido}\nendstream")
+
+    salida = ["%PDF-1.4\n"]
+    offsets = [0]
+    for numero, objeto in enumerate(objetos, start=1):
+        offsets.append(sum(len(parte.encode("latin-1", errors="replace")) for parte in salida))
+        salida.append(f"{numero} 0 obj\n{objeto}\nendobj\n")
+    xref = sum(len(parte.encode("latin-1", errors="replace")) for parte in salida)
+    salida.append(f"xref\n0 {len(objetos) + 1}\n0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        salida.append(f"{offset:010d} 00000 n \n")
+    salida.append(f"trailer\n<< /Size {len(objetos) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF")
+    ruta.write_bytes("".join(salida).encode("latin-1", errors="replace"))
+
+
+def patron_tablero(tablero: list[list[int]]) -> str:
+    return "".join(str(celda) for fila in tablero for celda in fila)
