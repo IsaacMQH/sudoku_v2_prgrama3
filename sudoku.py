@@ -663,3 +663,668 @@ class GeneradorSudoku:
 
         self.estado = tk.Label(self, text="Listo para jugar.", anchor="w", bg="#dfe8e2", padx=12, pady=8)
         self.estado.pack(fill="x")
+
+
+    def mostrar_jugar(self) -> None:
+        self.estado.config(text="Opcion Jugar activa.")
+
+    def abrir_configuracion(self) -> None:
+        ventana = tk.Toplevel(self)
+        ventana.title("Configurar Sudoku V2")
+        ventana.resizable(False, False)
+        ventana.transient(self)
+        ventana.grab_set()
+
+        nivel_var = tk.StringVar(value=str(self.configuracion.get("nivel", "facil")))
+        reloj = dict(self.configuracion.get("reloj", {}))
+        reloj_var = tk.StringVar(value=str(reloj.get("tipo", "cronometro")))
+        elementos_var = tk.StringVar(value=str(self.configuracion.get("elementos", "numeros")))
+        top_var = tk.StringVar(value=str(self.configuracion.get("top x", 3)))
+        personalizados = list(self.configuracion.get("elementos_personalizados", ELEMENTOS_PERSONALIZADOS_DEFAULT))
+
+        marco = tk.Frame(ventana, padx=18, pady=16)
+        marco.pack(fill="both", expand=True)
+        tk.Label(marco, text="Nivel").grid(row=0, column=0, sticky="w")
+        for indice, nivel in enumerate(NIVELES_CONFIG, start=1):
+            texto = nivel.capitalize() if nivel != "multinivel" else "Multinivel"
+            tk.Radiobutton(marco, text=texto, value=nivel, variable=nivel_var).grid(row=indice, column=0, sticky="w")
+
+        tk.Label(marco, text="Reloj").grid(row=0, column=1, sticky="w", padx=(28, 0))
+        for indice, (valor, texto) in enumerate((("cronometro", "Cronometro"), ("timer", "Timer"), ("sin reloj", "No usar reloj")), start=1):
+            tk.Radiobutton(marco, text=texto, value=valor, variable=reloj_var).grid(row=indice, column=1, sticky="w", padx=(28, 0))
+
+        tk.Label(marco, text="Timer normal").grid(row=5, column=0, pady=(12, 0), sticky="w")
+        horas = tk.Spinbox(marco, from_=0, to=4, width=4)
+        minutos = tk.Spinbox(marco, from_=0, to=59, width=4)
+        segundos = tk.Spinbox(marco, from_=0, to=59, width=4)
+        for spin, valor in ((horas, reloj.get("horas", 0)), (minutos, reloj.get("minutos", 0)), (segundos, reloj.get("segundos", 0))):
+            spin.delete(0, "end")
+            spin.insert(0, str(valor))
+        for columna, (texto, spin) in enumerate((("Horas", horas), ("Minutos", minutos), ("Segundos", segundos))):
+            tk.Label(marco, text=texto).grid(row=6, column=columna, padx=6)
+            spin.grid(row=7, column=columna, padx=6)
+
+        tk.Label(marco, text="Timer multinivel").grid(row=8, column=0, pady=(12, 0), sticky="w")
+        tk.Label(marco, text="Horas").grid(row=9, column=1)
+        tk.Label(marco, text="Minutos").grid(row=9, column=2)
+        tk.Label(marco, text="Segundos").grid(row=9, column=3)
+        spins_multinivel: dict[str, dict[str, tk.Spinbox]] = {}
+        tiempos_multi = dict(reloj.get("multinivel", {}))
+        for fila, nivel in enumerate(NIVELES, start=10):
+            tk.Label(marco, text=nivel.capitalize()).grid(row=fila, column=0, sticky="w")
+            spins_multinivel[nivel] = {}
+            valores_nivel = dict(tiempos_multi.get(nivel, {}))
+            for columna, clave in enumerate(CLAVES_TIMER, start=1):
+                maximo = 4 if clave == "horas" else 59
+                spin = tk.Spinbox(marco, from_=0, to=maximo, width=4)
+                spin.delete(0, "end")
+                spin.insert(0, str(valores_nivel.get(clave, 0)))
+                spin.grid(row=fila, column=columna, padx=4)
+                spins_multinivel[nivel][clave] = spin
+
+        tk.Label(marco, text="Top X (0 a 10)").grid(row=13, column=0, pady=(14, 0), sticky="w")
+        tk.Entry(marco, textvariable=top_var, width=8).grid(row=13, column=1, sticky="w")
+
+        tk.Label(marco, text="Panel de elementos").grid(row=14, column=0, pady=(14, 0), sticky="w")
+        tk.Radiobutton(marco, text="Numeros", value="numeros", variable=elementos_var).grid(row=15, column=0, sticky="w")
+        tk.Radiobutton(marco, text="Letras A-I", value="letras", variable=elementos_var).grid(row=15, column=1, sticky="w")
+        tk.Radiobutton(marco, text="Definido por jugador", value="personalizados", variable=elementos_var).grid(row=15, column=2, sticky="w")
+        tk.Label(marco, text="Elementos propios").grid(row=16, column=0, pady=(10, 0), sticky="w")
+        entradas_personalizadas: list[tk.Entry] = []
+        for indice in range(9):
+            entrada = tk.Entry(marco, width=5)
+            entrada.insert(0, str(personalizados[indice]))
+            entrada.grid(row=17 + indice // 3, column=indice % 3, padx=6, pady=3, sticky="w")
+            entradas_personalizadas.append(entrada)
+
+        def leer_tiempo(spins: dict[str, tk.Spinbox]) -> dict[str, int] | None:
+            try:
+                tiempo = {clave: int(spins[clave].get()) for clave in CLAVES_TIMER}
+            except ValueError:
+                return None
+            if not (0 <= tiempo["horas"] <= 4 and 0 <= tiempo["minutos"] <= 59 and 0 <= tiempo["segundos"] <= 59):
+                return None
+            return tiempo
+
+        def guardar_configuracion() -> None:
+            try:
+                top = int(top_var.get())
+            except ValueError:
+                messagebox.showerror("Error", "Top X debe ser entero.")
+                return
+            if not 0 <= top <= 10:
+                messagebox.showerror("Error", "Top X debe estar entre 0 y 10.")
+                return
+            tiempo_normal = leer_tiempo({"horas": horas, "minutos": minutos, "segundos": segundos})
+            if tiempo_normal is None:
+                messagebox.showerror("Error", "Timer normal invalido.")
+                return
+            if reloj_var.get() == "timer" and nivel_var.get() != "multinivel" and sum(tiempo_normal.values()) == 0:
+                messagebox.showerror("Error", "El timer normal debe tener al menos un valor mayor a cero.")
+                return
+            tiempos_guardar: dict[str, dict[str, int]] = {}
+            for nivel in NIVELES:
+                tiempo_nivel = leer_tiempo(spins_multinivel[nivel])
+                if tiempo_nivel is None:
+                    messagebox.showerror("Error", f"Timer invalido para nivel {nivel}.")
+                    return
+                if reloj_var.get() == "timer" and nivel_var.get() == "multinivel" and sum(tiempo_nivel.values()) == 0:
+                    messagebox.showerror("Error", f"El nivel {nivel} debe tener tiempo mayor a cero.")
+                    return
+                tiempos_guardar[nivel] = tiempo_nivel
+            elementos_propios = [entrada.get().strip() for entrada in entradas_personalizadas]
+            if not validar_lista_elementos(elementos_propios):
+                messagebox.showerror("Error", "Los 9 elementos propios deben ser no vacios, diferentes y de maximo 3 caracteres.")
+                return
+            self.configuracion = {
+                "nivel": nivel_var.get(),
+                "reloj": {
+                    "tipo": reloj_var.get(),
+                    "horas": tiempo_normal["horas"],
+                    "minutos": tiempo_normal["minutos"],
+                    "segundos": tiempo_normal["segundos"],
+                    "multinivel": tiempos_guardar,
+                },
+                "top x": top,
+                "elementos": elementos_var.get(),
+                "elementos_personalizados": elementos_propios,
+            }
+            guardar_json(ARCHIVO_CONFIG, self.configuracion)
+            self.nivel.set(nivel_var.get())
+            if nivel_var.get() == "multinivel":
+                self.nivel_multinivel_actual = "facil"
+            self.aplicar_configuracion_visual()
+            ventana.destroy()
+            self.estado.config(text="Configuracion guardada.")
+
+        tk.Button(marco, text="Guardar configuracion", command=guardar_configuracion).grid(row=20, column=0, columnspan=4, pady=16)
+
+    def aplicar_configuracion_visual(self) -> None:
+        elementos = self.elementos_actuales()
+        for valor, boton in self.botones_elementos.items():
+            boton.config(text=elementos[valor - 1], bg="#ffffff", relief="raised")
+        tipo = dict(self.configuracion.get("reloj", {})).get("tipo", "cronometro")
+        if tipo == "sin reloj":
+            self.marco_reloj.pack_forget()
+        else:
+            if not self.marco_reloj.winfo_manager():
+                self.marco_reloj.pack(fill="x", pady=(0, 12), before=self.canvas)
+            self.etiqueta_tipo_reloj.config(text="Timer" if tipo == "timer" else "Cronometro")
+            if tipo == "timer":
+                self.marco_timer.grid()
+                tiempo = self.obtener_tiempo_timer_configurado(self.nivel_juego_actual)
+                for spin, clave in ((self.spin_horas, "horas"), (self.spin_minutos, "minutos"), (self.spin_segundos, "segundos")):
+                    spin.config(state="normal")
+                    spin.delete(0, "end")
+                    spin.insert(0, str(tiempo.get(clave, 0)))
+            else:
+                self.marco_timer.grid_remove()
+            self.actualizar_etiqueta_reloj()
+        self.actualizar_etiqueta_nivel_real()
+
+    def elementos_actuales(self) -> tuple[str, ...]:
+        tipo = self.configuracion.get("elementos")
+        if tipo == "letras":
+            return ELEMENTOS_LETRAS
+        if tipo == "personalizados":
+            elementos = self.configuracion.get("elementos_personalizados", list(ELEMENTOS_PERSONALIZADOS_DEFAULT))
+            if validar_lista_elementos(elementos):
+                return tuple(str(elemento) for elemento in elementos)
+        return ELEMENTOS_NUMEROS
+
+    def texto_elemento(self, valor: int) -> str:
+        if valor == 0:
+            return ""
+        return self.elementos_actuales()[valor - 1]
+
+    def actualizar_etiqueta_nivel_real(self) -> None:
+        if self.nivel.get() == "multinivel":
+            self.etiqueta_nivel_real.config(text=f"Modo multinivel - siguiente nivel: {self.nivel_multinivel_actual}")
+        else:
+            self.etiqueta_nivel_real.config(text=f"Nivel actual: {self.nivel.get()}")
+
+    def dibujar_tablero(self) -> None:
+        self.canvas.delete("all")
+        self.celdas_canvas.clear()
+        self.textos_canvas.clear()
+        tamano = 60
+        for fila in range(9):
+            for columna in range(9):
+                x1, y1 = columna * tamano, fila * tamano
+                x2, y2 = x1 + tamano, y1 + tamano
+                fijo = self.tablero_inicial[fila][columna] != 0
+                seleccionada = self.celda_seleccionada == (fila, columna)
+                color = "#d9ead3" if seleccionada else ("#dde7f2" if fijo else "#ffffff")
+                rect = self.canvas.create_rectangle(x1, y1, x2, y2, fill=color, outline="#b8c2c9")
+                texto = self.canvas.create_text(
+                    x1 + tamano / 2,
+                    y1 + tamano / 2,
+                    text=self.texto_elemento(self.tablero_actual[fila][columna]),
+                    font=("Segoe UI", 20, "bold" if fijo else "normal"),
+                    fill="#17324d" if fijo else "#1d1d1f",
+                )
+                self.celdas_canvas[(fila, columna)] = rect
+                self.textos_canvas[(fila, columna)] = texto
+        for indice in range(10):
+            ancho = 4 if indice % 3 == 0 else 1
+            self.canvas.create_line(indice * tamano, 0, indice * tamano, 540, width=ancho, fill="#1d2935")
+            self.canvas.create_line(0, indice * tamano, 540, indice * tamano, width=ancho, fill="#1d2935")
+
+    def seleccionar_elemento(self, valor: int) -> None:
+        self.elemento_seleccionado = valor
+        for numero, boton in self.botones_elementos.items():
+            boton.config(bg="#bde5c8" if numero == valor else "#ffffff", relief="sunken" if numero == valor else "raised")
+        self.estado.config(text=f"Elemento seleccionado: {self.texto_elemento(valor)}")
+
+    def validar_nombre(self) -> str | None:
+        if self.usuario_actual is None:
+            return None
+        nombre = str(self.usuario_actual.get("nombre", "")).strip()
+        if not nombre:
+            messagebox.showerror("Error", "La cuenta no tiene nombre de jugador.")
+            return None
+        self.jugador.set(nombre)
+        return nombre
+
+    def iniciar_juego(self) -> None:
+        if self.juego_iniciado:
+            return
+        nombre = self.validar_nombre()
+        if not nombre:
+            return
+        self.nivel.set(self.nivel.get() if self.nivel.get() in NIVELES_CONFIG else str(self.configuracion.get("nivel", "facil")))
+        self.configuracion["nivel"] = self.nivel.get()
+        self.nivel_juego_actual = self.nivel_multinivel_actual if self.nivel.get() == "multinivel" else self.nivel.get()
+        continua_juego_cargado = self.juego_cargado_pendiente
+        if not continua_juego_cargado:
+            self.generar_partida_aleatoria(self.nivel_juego_actual)
+        if not self.preparar_reloj(continua_juego_cargado):
+            return
+        self.juego_cargado_pendiente = False
+        self.juego_iniciado = True
+        self.fecha_hora_inicio = self.fecha_hora_inicio or fecha_iso_basica()
+        self.jugadas_realizadas.clear()
+        self.jugadas_eliminadas.clear()
+        self.pistas_usadas = 0 if not continua_juego_cargado else self.pistas_usadas
+        if self.boton_iniciar is not None:
+            self.boton_iniciar.config(state="disabled")
+        self.combo_nivel.config(state="disabled")
+        self.actualizar_etiqueta_nivel_real()
+        self.dibujar_tablero()
+        self.iniciar_reloj()
+        self.estado.config(text=f"Juego iniciado. Nivel: {self.nivel_juego_actual}.")
+
+    def generar_partida_aleatoria(self, nivel: str) -> None:
+        for _ in range(80):
+            tablero, solucion = self.generador.generar(nivel)
+            firma = patron_tablero(tablero)
+            if firma not in self.historial_partidas[nivel]:
+                self.tablero_inicial = tablero
+                self.tablero_actual = deepcopy(tablero)
+                self.solucion = solucion
+                self.historial_partidas[nivel].append(firma)
+                self.historial_partidas[nivel] = self.historial_partidas[nivel][-50:]
+                self.guardar_historial_partidas()
+                self.fecha_hora_inicio = fecha_iso_basica()
+                return
+        self.tablero_inicial = tablero
+        self.tablero_actual = deepcopy(tablero)
+        self.solucion = solucion
+        self.fecha_hora_inicio = fecha_iso_basica()
+
+    def obtener_tiempo_timer_configurado(self, nivel: str) -> dict[str, int]:
+        reloj = dict(self.configuracion.get("reloj", {}))
+        if self.nivel.get() == "multinivel":
+            multi = dict(reloj.get("multinivel", {}))
+            return dict(multi.get(nivel, {"horas": 0, "minutos": 10, "segundos": 0}))
+        return {clave: int(reloj.get(clave, 0)) for clave in CLAVES_TIMER}
+
+    def preparar_reloj(self, continua_juego_cargado: bool = False) -> bool:
+        reloj = dict(self.configuracion.get("reloj", {}))
+        tipo = reloj.get("tipo", "cronometro")
+        self.segundos_transcurridos = int(getattr(self, "segundos_transcurridos", 0) or 0) if continua_juego_cargado else 0
+        if tipo == "timer":
+            if self.nivel.get() == "multinivel":
+                tiempo = self.obtener_tiempo_timer_configurado(self.nivel_juego_actual)
+                h, m, s = int(tiempo["horas"]), int(tiempo["minutos"]), int(tiempo["segundos"])
+            else:
+                try:
+                    h, m, s = int(self.spin_horas.get()), int(self.spin_minutos.get()), int(self.spin_segundos.get())
+                except ValueError:
+                    messagebox.showerror("Error", "El timer debe tener numeros enteros.")
+                    return False
+            if not (0 <= h <= 4 and 0 <= m <= 59 and 0 <= s <= 59) or h + m + s == 0:
+                messagebox.showerror("Error", "Timer invalido: horas 0-4, minutos 0-59, segundos 0-59 y al menos un valor mayor a cero.")
+                return False
+            self.timer_inicial = h * 3600 + m * 60 + s
+            if not continua_juego_cargado or self.timer_restante <= 0:
+                self.timer_restante = self.timer_inicial
+            if self.nivel.get() != "multinivel":
+                self.configuracion["reloj"] = {**reloj, "tipo": "timer", "horas": h, "minutos": m, "segundos": s}
+        self.actualizar_etiqueta_reloj()
+        return True
+
+    def iniciar_reloj(self) -> None:
+        self.detener_reloj()
+        if dict(self.configuracion.get("reloj", {})).get("tipo") != "sin reloj":
+            self.reloj_id = self.after(1000, self.tick_reloj)
+
+    def detener_reloj(self) -> None:
+        if self.reloj_id is not None:
+            self.after_cancel(self.reloj_id)
+            self.reloj_id = None
+
+    def tick_reloj(self) -> None:
+        if not self.juego_iniciado:
+            return
+        tipo = dict(self.configuracion.get("reloj", {})).get("tipo", "cronometro")
+        if tipo == "timer":
+            self.timer_restante -= 1
+            if self.timer_restante <= 0:
+                self.timer_restante = 0
+                self.actualizar_etiqueta_reloj()
+                continuar = messagebox.askyesno("Tiempo expirado", "TIEMPO EXPIRADO. DESEA CONTINUAR EL MISMO JUEGO?")
+                if continuar:
+                    self.configuracion["reloj"]["tipo"] = "cronometro"
+                    self.segundos_transcurridos = self.timer_inicial
+                    self.aplicar_configuracion_visual()
+                else:
+                    self.reiniciar_estado_juego(limpiar_tablero=True)
+                    return
+            else:
+                self.actualizar_etiqueta_reloj()
+        else:
+            self.segundos_transcurridos += 1
+            self.actualizar_etiqueta_reloj()
+        self.reloj_id = self.after(1000, self.tick_reloj)
+
+    def actualizar_etiqueta_reloj(self) -> None:
+        tipo = dict(self.configuracion.get("reloj", {})).get("tipo", "cronometro")
+        if tipo == "timer":
+            self.etiqueta_reloj.config(text=segundos_a_texto(self.timer_restante))
+        elif tipo == "sin reloj":
+            self.etiqueta_reloj.config(text="")
+        else:
+            self.etiqueta_reloj.config(text=segundos_a_texto(self.segundos_transcurridos))
+
+    def click_tablero(self, evento: tk.Event) -> None:
+        fila = int(evento.y // 60)
+        columna = int(evento.x // 60)
+        if not (0 <= fila < 9 and 0 <= columna < 9):
+            return
+        self.celda_seleccionada = (fila, columna)
+        if not self.juego_iniciado:
+            self.dibujar_tablero()
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        if self.elemento_seleccionado is None:
+            self.dibujar_tablero()
+            messagebox.showwarning("Aviso", "FALTA SELECCIONAR UN ELEMENTO.")
+            return
+        self.realizar_jugada(fila, columna, self.elemento_seleccionado)
+
+    def realizar_jugada(self, fila: int, columna: int, valor: int) -> None:
+        if self.tablero_inicial[fila][columna] != 0:
+            self.marcar_error([(fila, columna)], "JUGADA NO ES VALIDA PORQUE ESTE ES UN ELEMENTO FIJO.")
+            return
+        if valor != self.solucion[fila][columna]:
+            self.marcar_error([(fila, columna)], "JUGADA NO ES VALIDA PORQUE NO CORRESPONDE A LA SOLUCION.")
+            self.tablero_actual[fila][columna] = 0
+            self.dibujar_tablero()
+            return
+        conflicto, mensaje = self.buscar_conflicto(fila, columna, valor)
+        if conflicto:
+            self.marcar_error([conflicto, (fila, columna)], mensaje)
+            self.tablero_actual[fila][columna] = 0
+            self.dibujar_tablero()
+            return
+        self.tablero_actual[fila][columna] = valor
+        self.jugadas_realizadas.append((fila, columna, valor))
+        self.jugadas_eliminadas.clear()
+        self.dibujar_tablero()
+        if self.tablero_completo():
+            self.finalizar_juego_completado()
+
+    def buscar_conflicto(self, fila: int, columna: int, valor: int) -> tuple[tuple[int, int] | None, str]:
+        for col in range(9):
+            if col != columna and self.tablero_actual[fila][col] == valor:
+                return (fila, col), "JUGADA NO ES VALIDA PORQUE EL ELEMENTO YA ESTA EN LA FILA."
+        for fil in range(9):
+            if fil != fila and self.tablero_actual[fil][columna] == valor:
+                return (fil, columna), "JUGADA NO ES VALIDA PORQUE EL ELEMENTO YA ESTA EN LA COLUMNA."
+        inicio_fila = (fila // 3) * 3
+        inicio_columna = (columna // 3) * 3
+        for fil in range(inicio_fila, inicio_fila + 3):
+            for col in range(inicio_columna, inicio_columna + 3):
+                if (fil, col) != (fila, columna) and self.tablero_actual[fil][col] == valor:
+                    return (fil, col), "JUGADA NO ES VALIDA PORQUE EL ELEMENTO YA ESTA EN LA CUADRICULA."
+        return None, ""
+
+    def marcar_error(self, celdas: list[tuple[int, int]], mensaje: str) -> None:
+        for celda in celdas:
+            rect = self.celdas_canvas.get(celda)
+            if rect:
+                self.canvas.itemconfig(rect, fill="#f7b6b2")
+        messagebox.showerror("Jugada no valida", mensaje)
+        self.dibujar_tablero()
+
+    def tablero_completo(self) -> bool:
+        return all(self.tablero_actual[fila][columna] != 0 for fila in range(9) for columna in range(9))
+
+    def finalizar_juego_completado(self) -> None:
+        self.detener_reloj()
+        tiempo = self.segundos_transcurridos
+        if dict(self.configuracion.get("reloj", {})).get("tipo") == "timer":
+            tiempo = self.timer_inicial - self.timer_restante
+        if dict(self.configuracion.get("reloj", {})).get("tipo") != "sin reloj":
+            self.registrar_bitacora(tiempo)
+        if self.nivel.get() == "multinivel":
+            self.avanzar_multinivel()
+        else:
+            messagebox.showinfo("Juego completado", "EXCELENTE! JUEGO COMPLETADO.")
+            self.reiniciar_estado_juego(limpiar_tablero=True)
+
+    def avanzar_multinivel(self) -> None:
+        indice = NIVELES.index(self.nivel_juego_actual)
+        siguiente = NIVELES[(indice + 1) % len(NIVELES)]
+        messagebox.showinfo(
+            "Juego completado",
+            f"EXCELENTE! Completo el nivel {self.nivel_juego_actual}.\n"
+            f"El siguiente nivel multinivel es: {siguiente}.",
+        )
+        self.nivel_multinivel_actual = siguiente
+        self.reiniciar_estado_juego(limpiar_tablero=True)
+        self.nivel.set("multinivel")
+        self.configuracion["nivel"] = "multinivel"
+        self.actualizar_etiqueta_nivel_real()
+        self.estado.config(text=f"Multinivel listo. Presione INICIAR JUEGO para jugar nivel {siguiente}.")
+
+    def registrar_bitacora(self, tiempo: int) -> None:
+        nombre = self.jugador.get().strip()
+        correo = self.correo_jugador.get().strip()
+        self.bitacora = cargar_bosque_top()
+        partida = Partida(nombre, correo, self.nivel_juego_actual, int(tiempo), self.fecha_hora_inicio, self.pistas_usadas)
+        self.bitacora[self.nivel_juego_actual].insertar_nodo(partida)
+        guardar_bosque_top(self.bitacora)
+
+    def deshacer_jugada(self) -> None:
+        if not self.juego_iniciado:
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        if not self.jugadas_realizadas:
+            messagebox.showwarning("Aviso", "NO HAY JUGADAS PARA DESHACER.")
+            return
+        fila, columna, valor = self.jugadas_realizadas.pop()
+        self.tablero_actual[fila][columna] = 0
+        self.jugadas_eliminadas.append((fila, columna, valor))
+        self.dibujar_tablero()
+
+    def rehacer_jugada(self) -> None:
+        if not self.juego_iniciado:
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        if not self.jugadas_eliminadas:
+            messagebox.showwarning("Aviso", "NO HAY JUGADAS PARA REHACER.")
+            return
+        fila, columna, valor = self.jugadas_eliminadas.pop()
+        conflicto, mensaje = self.buscar_conflicto(fila, columna, valor)
+        if conflicto:
+            self.marcar_error([conflicto, (fila, columna)], mensaje)
+            return
+        self.tablero_actual[fila][columna] = valor
+        self.jugadas_realizadas.append((fila, columna, valor))
+        self.dibujar_tablero()
+
+    def borrar_juego(self) -> None:
+        if not self.juego_iniciado:
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        if messagebox.askyesno("Borrar juego", "ESTA SEGURO DE BORRAR EL JUEGO?"):
+            self.tablero_actual = deepcopy(self.tablero_inicial)
+            self.jugadas_realizadas.clear()
+            self.jugadas_eliminadas.clear()
+            self.pistas_usadas = 0
+            self.dibujar_tablero()
+
+    def terminar_juego(self) -> None:
+        if not self.juego_iniciado:
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        if messagebox.askyesno("Terminar juego", "ESTA SEGURO DE TERMINAR EL JUEGO?"):
+            self.reiniciar_estado_juego(limpiar_tablero=True)
+
+    def dar_pista(self) -> None:
+        if not self.juego_iniciado:
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        vacias = [
+            (fila, columna)
+            for fila in range(9)
+            for columna in range(9)
+            if self.tablero_actual[fila][columna] == 0 and self.tablero_inicial[fila][columna] == 0
+        ]
+        if not vacias:
+            messagebox.showinfo("Pista", "No hay celdas vacias para completar.")
+            return
+        fila, columna = self.celda_seleccionada if self.celda_seleccionada in vacias else random.choice(vacias)
+        valor = self.solucion[fila][columna]
+        self.tablero_actual[fila][columna] = valor
+        self.jugadas_realizadas.append((fila, columna, valor))
+        self.jugadas_eliminadas.clear()
+        self.pistas_usadas += 1
+        self.celda_seleccionada = (fila, columna)
+        self.dibujar_tablero()
+        self.estado.config(text=f"Pista aplicada en fila {fila + 1}, columna {columna + 1}.")
+        if self.tablero_completo():
+            self.finalizar_juego_completado()
+
+    def reiniciar_estado_juego(self, limpiar_tablero: bool) -> None:
+        self.detener_reloj()
+        self.juego_iniciado = False
+        self.juego_cargado_pendiente = False
+        self.elemento_seleccionado = None
+        self.celda_seleccionada = None
+        self.jugadas_realizadas.clear()
+        self.jugadas_eliminadas.clear()
+        self.segundos_transcurridos = 0
+        self.timer_restante = 0
+        self.timer_inicial = 0
+        self.pistas_usadas = 0
+        self.fecha_hora_inicio = ""
+        if limpiar_tablero:
+            self.tablero_inicial = [[0] * 9 for _ in range(9)]
+            self.tablero_actual = [[0] * 9 for _ in range(9)]
+            self.solucion = [[0] * 9 for _ in range(9)]
+        if self.boton_iniciar is not None:
+            self.boton_iniciar.config(state="normal")
+        self.combo_nivel.config(state="readonly")
+        self.aplicar_configuracion_visual()
+        self.dibujar_tablero()
+        self.estado.config(text="Listo para jugar.")
+
+    def guardar_juego(self) -> None:
+        if not self.juego_iniciado:
+            messagebox.showwarning("Aviso", "NO SE HA INICIADO EL JUEGO.")
+            return
+        nombre = self.validar_nombre()
+        if not nombre:
+            return
+        clave = f"{nombre}|{self.nivel.get()}|{self.nivel_juego_actual}"
+        datos = {
+            "jugador": nombre,
+            "correo": self.correo_jugador.get(),
+            "nivel_configurado": self.nivel.get(),
+            "nivel_juego_actual": self.nivel_juego_actual,
+            "nivel_multinivel_actual": self.nivel_multinivel_actual,
+            "tablero_inicial": self.tablero_inicial,
+            "tablero_actual": self.tablero_actual,
+            "solucion": self.solucion,
+            "configuracion": self.configuracion,
+            "segundos_transcurridos": self.segundos_transcurridos,
+            "timer_restante": self.timer_restante,
+            "timer_inicial": self.timer_inicial,
+            "fecha_hora_inicio": self.fecha_hora_inicio,
+            "pistas_usadas": self.pistas_usadas,
+        }
+        self.juegos_guardados = leer_json(ARCHIVO_JUEGO_ACTUAL, {})
+        self.juegos_guardados[clave] = datos
+        guardar_json(ARCHIVO_JUEGO_ACTUAL, self.juegos_guardados)
+        messagebox.showinfo("Guardado", "Juego guardado correctamente.")
+
+    def cargar_juego(self) -> None:
+        if self.juego_iniciado:
+            messagebox.showwarning("Aviso", "CARGAR JUEGO solo se usa cuando no hay un juego iniciado.")
+            return
+        nombre = self.validar_nombre()
+        if not nombre:
+            return
+        self.juegos_guardados = leer_json(ARCHIVO_JUEGO_ACTUAL, {})
+        claves = [
+            clave for clave in self.juegos_guardados
+            if clave.startswith(f"{nombre}|") and f"|{self.nivel.get()}|" in clave
+        ]
+        if not claves:
+            messagebox.showerror("Error", "NO TIENE UN JUEGO GUARDADO CON ESTA CONFIGURACION.")
+            return
+        clave = claves[-1]
+        datos = self.juegos_guardados.get(clave)
+        if not isinstance(datos, dict):
+            messagebox.showerror("Error", "El juego guardado no es valido.")
+            return
+        self.tablero_inicial = deepcopy(datos["tablero_inicial"])
+        self.tablero_actual = deepcopy(datos["tablero_actual"])
+        self.solucion = deepcopy(datos["solucion"])
+        self.configuracion = normalizar_configuracion(datos.get("configuracion", self.configuracion))
+        self.nivel.set(str(datos.get("nivel_configurado", self.nivel.get())))
+        self.nivel_juego_actual = str(datos.get("nivel_juego_actual", "facil"))
+        self.nivel_multinivel_actual = str(datos.get("nivel_multinivel_actual", self.nivel_juego_actual))
+        self.segundos_transcurridos = int(datos.get("segundos_transcurridos", 0))
+        self.timer_restante = int(datos.get("timer_restante", 0))
+        self.timer_inicial = int(datos.get("timer_inicial", 0))
+        self.fecha_hora_inicio = str(datos.get("fecha_hora_inicio", fecha_iso_basica()))
+        self.pistas_usadas = int(datos.get("pistas_usadas", 0))
+        self.juego_cargado_pendiente = True
+        self.aplicar_configuracion_visual()
+        self.dibujar_tablero()
+        self.estado.config(text="Juego cargado. Presione INICIAR JUEGO para continuar.")
+
+    def mostrar_top(self) -> None:
+        estaba_activo = self.juego_iniciado
+        if estaba_activo:
+            self.detener_reloj()
+        self.bitacora = cargar_bosque_top()
+        lineas = self.construir_lineas_top()
+        crear_pdf_simple(ARCHIVO_TOP, "TOP X SUDOKU V2", lineas)
+        ventana = tk.Toplevel(self)
+        ventana.title("Top X")
+        ventana.geometry("720x520")
+        texto = tk.Text(ventana, wrap="none")
+        texto.pack(fill="both", expand=True, padx=10, pady=10)
+        texto.insert("1.0", "\n".join(lineas) + f"\n\nPDF creado: {ARCHIVO_TOP}")
+        texto.config(state="disabled")
+        tk.Button(ventana, text="Abrir PDF", command=lambda: os.startfile(ARCHIVO_TOP)).pack(pady=(0, 10))
+
+        def cerrar() -> None:
+            ventana.destroy()
+            if estaba_activo and self.juego_iniciado:
+                self.iniciar_reloj()
+
+        ventana.protocol("WM_DELETE_WINDOW", cerrar)
+
+    def construir_lineas_top(self) -> list[str]:
+        cantidad = int(self.configuracion.get("top x", 3))
+        lineas = ["TOP X generado desde tres ABB independientes, uno por nivel."]
+        for nivel in ("dificil", "intermedio", "facil"):
+            lineas.append("")
+            lineas.append(f"NIVEL {nivel.upper()}:  JUGADOR                 TIEMPO     JUGADO EL           PISTAS")
+            partidas = self.bitacora[nivel].recorrer_arbol()
+            if cantidad > 0:
+                partidas = partidas[:cantidad]
+            if not partidas:
+                lineas.append("  No hay partidas registradas.")
+            for indice, partida in enumerate(partidas, start=1):
+                lineas.append(partida.get_partida(indice))
+        return lineas
+
+    def abrir_ayuda(self) -> None:
+        if ARCHIVO_MANUAL.exists():
+            os.startfile(ARCHIVO_MANUAL)
+        else:
+            messagebox.showerror(
+                "Ayuda",
+                f"No se encontro el manual de usuario.\n\n"
+                f"Debe estar en la misma carpeta del programa con este nombre:\n"
+                f"{ARCHIVO_MANUAL.name}",
+            )
+
+    def abrir_acerca_de(self) -> None:
+        messagebox.showinfo(
+            "Acerca de",
+            "Nombre: Sudoku V2\nVersion: 2.0\nFecha: 28-06-2026\nAutor: Isaac Quesada Herrera 2026079797",
+        )
+
+
+if __name__ == "__main__":
+    app = SudokuApp()
+    if not getattr(app, "inicio_cancelado", False):
+        app.mainloop()
