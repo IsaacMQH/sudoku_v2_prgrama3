@@ -393,3 +393,273 @@ class GeneradorSudoku:
                 if tablero[fil][col] == numero:
                     return False
         return True
+    
+    class SudokuApp(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.withdraw()
+        self.inicio_cancelado = False
+        self.title("SUDOKU V2 - Programa 3")
+        self.geometry("1040x780")
+        self.minsize(980, 720)
+        self.configure(bg="#f3f6f4")
+
+        self.usuarios = leer_json(ARCHIVO_USUARIOS, [])
+        self.usuario_actual: dict[str, object] | None = None
+        if not self.autenticar_usuario():
+            self.inicio_cancelado = True
+            self.destroy()
+            return
+
+        self.configuracion = normalizar_configuracion(leer_json(ARCHIVO_CONFIG, configuracion_default()))
+        guardar_json(ARCHIVO_CONFIG, self.configuracion)
+        self.bitacora = cargar_bosque_top()
+        self.juegos_guardados = leer_json(ARCHIVO_JUEGO_ACTUAL, {})
+        self.historial_partidas = self.cargar_historial_partidas()
+        self.generador = GeneradorSudoku()
+
+        self.tablero_inicial = [[0] * 9 for _ in range(9)]
+        self.tablero_actual = [[0] * 9 for _ in range(9)]
+        self.solucion = [[0] * 9 for _ in range(9)]
+        self.jugadas_realizadas: deque[tuple[int, int, int]] = deque()
+        self.jugadas_eliminadas: deque[tuple[int, int, int]] = deque()
+
+        self.juego_iniciado = False
+        self.juego_cargado_pendiente = False
+        self.jugador = tk.StringVar(value=str(self.usuario_actual.get("nombre", "")))
+        self.correo_jugador = tk.StringVar(value=str(self.usuario_actual.get("correo", "")))
+        self.nivel = tk.StringVar(value=str(self.configuracion.get("nivel", "facil")))
+        self.nivel_juego_actual = "facil"
+        self.nivel_multinivel_actual = "facil"
+        self.elemento_seleccionado: int | None = None
+        self.celda_seleccionada: tuple[int, int] | None = None
+        self.reloj_id: str | None = None
+        self.fecha_hora_inicio = ""
+        self.segundos_transcurridos = 0
+        self.timer_restante = 0
+        self.timer_inicial = 0
+        self.pistas_usadas = 0
+        self.celdas_canvas: dict[tuple[int, int], int] = {}
+        self.textos_canvas: dict[tuple[int, int], int] = {}
+        self.botones_elementos: dict[int, tk.Button] = {}
+
+        self.crear_interfaz()
+        self.aplicar_configuracion_visual()
+        self.dibujar_tablero()
+        self.deiconify()
+
+    def autenticar_usuario(self) -> bool:
+        while True:
+            correo = simpledialog.askstring("Ingreso a Sudoku", "Correo electronico:", parent=self)
+            if correo is None:
+                return False
+            correo = correo.strip().lower()
+            if not CORREO_REGEX.match(correo):
+                messagebox.showerror("Correo invalido", "Digite una direccion de correo valida.")
+                continue
+            usuario = self.buscar_usuario_por_correo(correo)
+            if usuario is None:
+                agregar = messagebox.askyesno("Usuario no existe", "El correo no existe. Desea agregar el usuario?")
+                if not agregar:
+                    continue
+                usuario = self.crear_usuario(correo)
+                if usuario is None:
+                    continue
+            codigo = generar_codigo_ingreso()
+            usuario["código_ingreso"] = hash_codigo(codigo)
+            usuario.pop("codigo_ingreso", None)
+            self.guardar_usuarios()
+            destino = self.enviar_codigo_ingreso(str(usuario["correo"]), codigo)
+            for intento in range(3):
+                ingresado = simpledialog.askstring(
+                    "Codigo de ingreso",
+                    f"Se envio un codigo de 6 digitos a {destino}.\nDigite el codigo:",
+                    parent=self,
+                )
+                if ingresado is None:
+                    return False
+                if ingresado.strip().isdigit() and len(ingresado.strip()) == 6:
+                    codigo_guardado = usuario.get("código_ingreso", usuario.get("codigo_ingreso"))
+                    if hash_codigo(ingresado.strip()) == codigo_guardado:
+                        self.usuario_actual = usuario
+                        return True
+                messagebox.showerror("Codigo invalido", f"Codigo incorrecto. Intento {intento + 1} de 3.")
+
+    def crear_usuario(self, correo: str) -> dict[str, object] | None:
+        while True:
+            nombre = simpledialog.askstring("Nuevo usuario", "Nombre del jugador:", parent=self)
+            if nombre is None:
+                return None
+            nombre = nombre.strip()
+            if not 1 <= len(nombre) <= 30:
+                messagebox.showerror("Nombre invalido", "El nombre debe tener de 1 a 30 caracteres.")
+                continue
+            if any(str(usuario.get("nombre", "")).lower() == nombre.lower() for usuario in self.usuarios):
+                messagebox.showerror("Nombre repetido", "Ya existe un usuario con ese nombre.")
+                continue
+            siguiente_id = max((int(usuario.get("id", 0)) for usuario in self.usuarios), default=0) + 1
+            usuario = {
+                "id": siguiente_id,
+                "correo": correo,
+                "código_ingreso": "",
+                "nombre": nombre,
+                "fecha_creación": fecha_iso_basica(),
+            }
+            self.usuarios.append(usuario)
+            self.guardar_usuarios()
+            return usuario
+
+    def buscar_usuario_por_correo(self, correo: str) -> dict[str, object] | None:
+        for usuario in self.usuarios:
+            if str(usuario.get("correo", "")).lower() == correo:
+                return usuario
+        return None
+
+    def guardar_usuarios(self) -> None:
+        guardar_json(ARCHIVO_USUARIOS, self.usuarios)
+
+    def enviar_codigo_ingreso(self, correo: str, codigo: str) -> str:
+        #Envia el codigo por SMTP si hay configuracion; si no, crea correo local.
+        host = os.environ.get("SUDOKU_SMTP_HOST", "").strip()
+        puerto = int(os.environ.get("SUDOKU_SMTP_PORT", "587"))
+        usuario = os.environ.get("SUDOKU_SMTP_USER", "").strip()
+        contrasena = os.environ.get("SUDOKU_SMTP_PASSWORD", "")
+        remitente = os.environ.get("SUDOKU_SMTP_FROM", usuario or "sudoku-v2@local")
+        asunto = "Codigo de ingreso Sudoku V2"
+        cuerpo = f"Su codigo de ingreso para Sudoku V2 es: {codigo}"
+
+        if host and usuario and contrasena:
+            try:
+                mensaje = EmailMessage()
+                mensaje["From"] = remitente
+                mensaje["To"] = correo
+                mensaje["Subject"] = asunto
+                mensaje.set_content(cuerpo)
+                contexto = ssl.create_default_context()
+                with smtplib.SMTP(host, puerto, timeout=12) as servidor:
+                    servidor.starttls(context=contexto)
+                    servidor.login(usuario, contrasena)
+                    servidor.send_message(mensaje)
+                return correo
+            except (OSError, smtplib.SMTPException) as error:
+                messagebox.showwarning(
+                    "Correo no enviado",
+                    f"No se pudo enviar por SMTP.\nSe usara correo local de prueba.\n\nDetalle: {error}",
+                )
+
+        ARCHIVO_CORREO_LOCAL.write_text(
+            f"Para: {correo}\nAsunto: {asunto}\nFecha: {fecha_legible(fecha_iso_basica())}\n\n{cuerpo}\n",
+            encoding="utf-8",
+        )
+        return str(ARCHIVO_CORREO_LOCAL)
+
+    def cargar_historial_partidas(self) -> dict[str, list[str]]:
+        historial = leer_json(ARCHIVO_HISTORIAL_PARTIDAS, {nivel: [] for nivel in NIVELES})
+        if not isinstance(historial, dict):
+            historial = {nivel: [] for nivel in NIVELES}
+        for nivel in NIVELES:
+            historial[nivel] = list(historial.get(nivel, []))[-50:]
+        return historial
+
+    def guardar_historial_partidas(self) -> None:
+        guardar_json(ARCHIVO_HISTORIAL_PARTIDAS, self.historial_partidas)
+
+    def crear_interfaz(self) -> None:
+        barra = tk.Frame(self, bg="#17324d")
+        barra.pack(fill="x")
+        tk.Label(
+            barra,
+            text="S U D O K U   V 2",
+            bg="#17324d",
+            fg="white",
+            font=("Segoe UI", 22, "bold"),
+            padx=18,
+            pady=10,
+        ).pack(side="left")
+        for texto, comando in (
+            ("Jugar", self.mostrar_jugar),
+            ("Configurar", self.abrir_configuracion),
+            ("Ayuda", self.abrir_ayuda),
+            ("Acerca de", self.abrir_acerca_de),
+            ("Salir", self.destroy),
+        ):
+            tk.Button(barra, text=texto, command=comando, width=12, bg="#e8eef2").pack(side="left", padx=4)
+
+        cuerpo = tk.Frame(self, bg="#f3f6f4")
+        cuerpo.pack(fill="both", expand=True, padx=18, pady=16)
+
+        panel_izquierdo = tk.Frame(cuerpo, bg="#f3f6f4")
+        panel_izquierdo.pack(side="left", fill="both", expand=True)
+        panel_derecho = tk.Frame(cuerpo, bg="#f3f6f4")
+        panel_derecho.pack(side="right", fill="y", padx=(18, 0))
+
+        datos = tk.LabelFrame(panel_izquierdo, text="Datos del juego", bg="#f3f6f4", padx=10, pady=8)
+        datos.pack(fill="x", pady=(0, 12))
+        tk.Label(datos, text="Jugador:", bg="#f3f6f4").grid(row=0, column=0, sticky="w")
+        self.entrada_jugador = tk.Entry(datos, textvariable=self.jugador, width=26, state="readonly")
+        self.entrada_jugador.grid(row=0, column=1, padx=8)
+        tk.Label(datos, text="Correo:", bg="#f3f6f4").grid(row=0, column=2, sticky="w", padx=(12, 0))
+        self.entrada_correo = tk.Entry(datos, textvariable=self.correo_jugador, width=30, state="readonly")
+        self.entrada_correo.grid(row=0, column=3, padx=8)
+        tk.Label(datos, text="Nivel:", bg="#f3f6f4").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.combo_nivel = ttk.Combobox(datos, textvariable=self.nivel, values=NIVELES_CONFIG, width=14, state="readonly")
+        self.combo_nivel.grid(row=1, column=1, padx=8, pady=(8, 0), sticky="w")
+        self.etiqueta_nivel_real = tk.Label(datos, text="", bg="#f3f6f4", font=("Segoe UI", 9, "bold"))
+        self.etiqueta_nivel_real.grid(row=1, column=2, columnspan=2, sticky="w", pady=(8, 0))
+
+        self.marco_reloj = tk.LabelFrame(panel_izquierdo, text="Reloj", bg="#f3f6f4", padx=10, pady=8)
+        self.marco_reloj.pack(fill="x", pady=(0, 12))
+        self.etiqueta_tipo_reloj = tk.Label(self.marco_reloj, text="", bg="#f3f6f4", font=("Segoe UI", 10, "bold"))
+        self.etiqueta_tipo_reloj.grid(row=0, column=0, padx=8)
+        self.etiqueta_reloj = tk.Label(self.marco_reloj, text="00:00:00", bg="#f3f6f4", font=("Consolas", 20, "bold"))
+        self.etiqueta_reloj.grid(row=0, column=1, padx=8)
+        self.marco_timer = tk.Frame(self.marco_reloj, bg="#f3f6f4")
+        self.marco_timer.grid(row=0, column=2, padx=10)
+        self.spin_horas = tk.Spinbox(self.marco_timer, from_=0, to=4, width=3)
+        self.spin_minutos = tk.Spinbox(self.marco_timer, from_=0, to=59, width=3)
+        self.spin_segundos = tk.Spinbox(self.marco_timer, from_=0, to=59, width=3)
+        for columna, (texto, spin) in enumerate((("Horas", self.spin_horas), ("Minutos", self.spin_minutos), ("Segundos", self.spin_segundos))):
+            tk.Label(self.marco_timer, text=texto, bg="#f3f6f4").grid(row=0, column=columna)
+            spin.grid(row=1, column=columna, padx=3)
+
+        self.canvas = tk.Canvas(panel_izquierdo, width=540, height=540, bg="white", highlightthickness=0)
+        self.canvas.pack(pady=8)
+        self.canvas.bind("<Button-1>", self.click_tablero)
+
+        panel_elementos = tk.LabelFrame(panel_derecho, text="Elementos", bg="#f3f6f4", padx=12, pady=12)
+        panel_elementos.pack(fill="x")
+        for indice in range(9):
+            valor = indice + 1
+            boton = tk.Button(
+                panel_elementos,
+                text=str(valor),
+                width=5,
+                height=2,
+                font=("Segoe UI", 13, "bold"),
+                command=lambda numero=valor: self.seleccionar_elemento(numero),
+            )
+            boton.grid(row=indice // 3, column=indice % 3, padx=4, pady=4)
+            self.botones_elementos[valor] = boton
+
+        acciones = tk.LabelFrame(panel_derecho, text="Acciones", bg="#f3f6f4", padx=12, pady=12)
+        acciones.pack(fill="x", pady=14)
+        botones = (
+            ("INICIAR\nJUEGO", self.iniciar_juego),
+            ("GUARDAR\nJUEGO", self.guardar_juego),
+            ("CARGAR\nJUEGO", self.cargar_juego),
+            ("DESHACER\nJUGADA", self.deshacer_jugada),
+            ("REHACER\nJUGADA", self.rehacer_jugada),
+            ("BORRAR\nJUEGO", self.borrar_juego),
+            ("TERMINAR\nJUEGO", self.terminar_juego),
+            ("PISTA", self.dar_pista),
+            ("TOP X", self.mostrar_top),
+        )
+        self.boton_iniciar: tk.Button | None = None
+        for indice, (texto, comando) in enumerate(botones):
+            boton = tk.Button(acciones, text=texto, width=14, height=2, command=comando, bg="#ffffff")
+            boton.grid(row=indice, column=0, sticky="ew", pady=3)
+            if texto.startswith("INICIAR"):
+                self.boton_iniciar = boton
+
+        self.estado = tk.Label(self, text="Listo para jugar.", anchor="w", bg="#dfe8e2", padx=12, pady=8)
+        self.estado.pack(fill="x")
